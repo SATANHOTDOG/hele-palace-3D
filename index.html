@@ -308,6 +308,24 @@
       transform: scale(0.95);
     }
 
+    /* 3D 右上角獨立流量計數器顯示膠囊 */
+    #visitor-badge-3d {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      pointer-events: auto;
+      background: rgba(22, 26, 34, 0.82);
+      border: 1px solid rgba(245, 185, 66, 0.42);
+      color: #fde68a;
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 5px 10px;
+      border-radius: 999px;
+      backdrop-filter: blur(4px);
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
+      white-space: nowrap;
+    }
+
     .dpad-cluster {
       position: absolute;
       left: 14px;
@@ -919,6 +937,7 @@
     <!-- 3D 虛擬搖桿與互動鍵 -->
     <div id="controls-3d">
       <button id="btn-floor-style" title="切換展間地板材質">🪨 地板: 大理石白</button>
+      <div id="visitor-badge-3d" title="和樂宮 3D 即時訪客統計">👁️ 人氣讀取中...</div>
 
       <div class="dpad-cluster">
         <button class="ctrl-btn" id="btn-fwd" data-key="fwd">▲</button>
@@ -1113,7 +1132,6 @@
 
   // =========================================================
   // 3. 四向貼圖與多幀圖片快取引擎 (0 / 90 / 180 / 270)
-  //    你的命名：0°正面("") / 繞右拍朝左("_90") / 背面("_180") / 繞左拍朝右("_270")
   // =========================================================
   const imageCache = new Map();
 
@@ -1193,7 +1211,6 @@
         getSpriteImage(f, "_270", true);
       });
     });
-    // 預載 10 位 NPC 與巡店主管圖檔（若尚未上傳會自動靜默退回像素小人）
     NPC_GUEST_PROFILES.forEach(p => {
       getSpriteImage(p.file, "", false);
       getSpriteImage(p.file, "_90", false);
@@ -1225,17 +1242,15 @@
 
     state.objects = [];
 
-    // 右下區：靠南牆(y=38)起往北縱向一字排開 6 座，正面朝左(dir=3)面向大廳
-    place(21, 33, 37, 3); // 1. 靠牆延伸櫃
-    place(22, 33, 35, 3); // 2. POS機
-    place(21, 33, 33, 3); // 3. 延伸櫃
-    place(21, 33, 31, 3); // 4. 延伸櫃
-    place(23, 33, 29, 3); // 5. POS機
-    place(21, 33, 27, 3); // 6. 延伸櫃
+    place(21, 33, 37, 3);
+    place(22, 33, 35, 3);
+    place(21, 33, 33, 3);
+    place(21, 33, 31, 3);
+    place(23, 33, 29, 3);
+    place(21, 33, 27, 3);
 
-    // 櫃檯後方服務人員
-    place(1, 34, 35, 3);  // 金漸層貓服務人員
-    place(2, 34, 29, 3);  // 無毛貓服務人員
+    place(1, 34, 35, 3);
+    place(2, 34, 29, 3);
   }
 
   function encodeMapData() {
@@ -1308,7 +1323,7 @@
   }
 
   // =========================================================
-  // 5. 載入試算表資料與可訂購商品池（630庫存/展示 >= 1 或 楊梅 >= 1）
+  // 5. 載入試算表資料、獨立 E～G 欄計數器與可訂購商品池
   // =========================================================
   function registerAssets(list) {
     state.assetsMap.clear();
@@ -1403,13 +1418,11 @@
 
     ingest(state.promoProducts);
 
-    // 嘗試抓取總表有庫存或有展示的商品
     try {
       const allItems = await queryProductsFromGAS("");
       ingest(allItems);
     } catch (_) {}
 
-    // 若總表回傳筆數較少，補抓常見家具與低背關鍵字擴充商品池
     if (mergedMap.size < 10) {
       for (const kw of ["沙發", "低背", "床", "桌", "椅"]) {
         try {
@@ -1429,9 +1442,53 @@
     state.catalogPool = Array.from(mergedMap.values());
   }
 
+  function updateVisitorBadgeUI(today, total) {
+    const badge = document.getElementById("visitor-badge-3d");
+    if (!badge) return;
+    const t = Number(today) || 0;
+    const tot = Number(total) || 0;
+    badge.textContent = `👁️ 今日 ${t.toLocaleString()} / 累計 ${tot.toLocaleString()}`;
+  }
+
+  async function recordAndFetch3DHits() {
+    const badge = document.getElementById("visitor-badge-3d");
+    try {
+      const alreadyHit = sessionStorage.getItem("hola_3d_hit");
+      const cachedRaw = sessionStorage.getItem("hola_3d_hit_data");
+      if (alreadyHit && cachedRaw) {
+        const parsed = JSON.parse(cachedRaw);
+        updateVisitorBadgeUI(parsed.today, parsed.total);
+      }
+
+      const endpoint = alreadyHit ? "getHit3D" : "hit3D";
+      if (!alreadyHit) {
+        sessionStorage.setItem("hola_3d_hit", "1");
+      }
+
+      const res = await fetch(`${GAS_URL}?action=${endpoint}`);
+      const json = await res.json();
+      if (json && json.ok) {
+        updateVisitorBadgeUI(json.today, json.total);
+        sessionStorage.setItem("hola_3d_hit_data", JSON.stringify({
+          today: json.today,
+          total: json.total
+        }));
+      } else if (badge && !cachedRaw) {
+        badge.textContent = "👁️ 展間營業中";
+      }
+    } catch (_) {
+      if (badge && badge.textContent.includes("讀取中")) {
+        badge.textContent = "👁️ 展間營業中";
+      }
+    }
+  }
+
   async function initDataPipeline() {
     registerAssets(DEFAULT_ASSETS);
     buildDefaultHolaMap();
+
+    // 獨立 E～G 欄流量計數器（與 2D 河樂宮 A～C 欄完全隔離）
+    recordAndFetch3DHits();
 
     try {
       const res = await fetch(`${GAS_URL}?action=get3D`);
@@ -1457,13 +1514,6 @@
       const localCode = localStorage.getItem(LOCAL_MAP_KEY);
       if (localCode) decodeMapData(localCode);
     }
-
-    try {
-      if (!sessionStorage.getItem("hola_3d_hit")) {
-        sessionStorage.setItem("hola_3d_hit", "1");
-        fetch(`${GAS_URL}?action=hit`).catch(() => {});
-      }
-    } catch (_) {}
 
     await loadPromoMarquee();
     refreshSellableCatalogPool();
@@ -1589,7 +1639,6 @@
     const isMarble = (state.floorStyle === "marble");
     const isHell = (state.mode === "game" && state.difficulty === "hell");
 
-    // 1. 展間天花板（地獄模式微帶暗紅警示氛圍，平常亮白灰）
     const ceilGrad = ctx.createLinearGradient(0, 0, 0, halfH);
     if (isHell) {
       ceilGrad.addColorStop(0, "#451a1a");
@@ -1603,7 +1652,6 @@
     ctx.fillStyle = ceilGrad;
     ctx.fillRect(0, 0, W, halfH);
 
-    // 2. 大理石白 / 淺灰色展間地板
     const floorGrad = ctx.createLinearGradient(0, halfH, 0, H);
     if (isMarble) {
       floorGrad.addColorStop(0, "#eef2f6");
@@ -1636,7 +1684,6 @@
 
     drawFloorPerspectiveGrid(px, py, dirX, dirY, planeX, planeY, invDet, W, H, halfH, isMarble);
 
-    // 3. 投射挑高賣場外牆（2.1 倍高度）
     const WALL_HEIGHT_MULT = 2.1;
     for (let i = 0; i < numRays; i++) {
       const cameraX = (2 * i / numRays) - 1;
@@ -1716,7 +1763,6 @@
       ctx.fillRect(i * stripW, wallBottom - baseH, stripW + 0.8, baseH);
     }
 
-    // 4. 收集 3D 物件與遊戲角色
     const renderList = [];
 
     state.objects.forEach(obj => {
@@ -2174,18 +2220,14 @@
 
   function drawPixelGuest3D(ctx, x, y, w, h, shirtColor, isBoss = false) {
     ctx.save();
-    // 身體西裝/上衣
     ctx.fillStyle = shirtColor;
     ctx.fillRect(x + w * 0.2, y + h * 0.35, w * 0.6, h * 0.45);
     if (isBoss) {
-      // 主管領帶
       ctx.fillStyle = "#facc15";
       ctx.fillRect(x + w * 0.46, y + h * 0.36, w * 0.08, h * 0.32);
     }
-    // 頭部
     ctx.fillStyle = "#fde68a";
     ctx.fillRect(x + w * 0.25, y + h * 0.08, w * 0.5, h * 0.27);
-    // 雙腿
     ctx.fillStyle = "#1e293b";
     ctx.fillRect(x + w * 0.25, y + h * 0.8, w * 0.2, h * 0.2);
     ctx.fillRect(x + w * 0.55, y + h * 0.8, w * 0.2, h * 0.2);
@@ -2276,7 +2318,6 @@
         ctx.strokeRect(sx + 1, sy + 1, sw - 2, sh - 2);
       }
 
-      // 2D 與 3D 所見即所得對齊：dir=1(90°右側/朝右) 抓 "_270"，dir=3(270°左側/朝左) 抓 "_90"
       const suffixes = ["", "_270", "_180", "_90"];
       const displayDir = isBeingMoved ? state.placeDir : obj.dir;
       const baseFile = String(asset.File || "").split("|")[0].trim();
@@ -2367,7 +2408,6 @@
   function isAimingSecretHellWall() {
     const h = state.centerRayHit;
     if (!h || h.wallDist > 3.2) return false;
-    // 西北角隱藏牆壁區域 (1,0), (0,1), (0,0)
     return (h.wallX <= 1 && h.wallY <= 1);
   }
 
@@ -2496,7 +2536,6 @@
       const a = state.assetsMap.get(obj.id);
       targetEl.textContent = a ? a.Name : `物件#${obj.id}`;
     } else {
-      // 隱藏地獄入口故意維持顯示「前方走道」，不洩漏暗門位置
       targetEl.textContent = "前方走道";
     }
   }
@@ -2542,13 +2581,11 @@
   }
 
   function triggerInteraction(specificObj = null) {
-    // 1. 優先檢查是否對準西北角隱藏暗門牆壁
     if (!specificObj && isAimingSecretHellWall()) {
       triggerSecretHellPrompt();
       return;
     }
 
-    // 2. 遊戲模式下檢查準心前方是否有需要推坑的顧客
     if (!specificObj && state.mode === "game") {
       const guestAhead = findGuestAhead();
       if (guestAhead) {
@@ -3203,7 +3240,6 @@
   document.querySelectorAll(".tool-btn[data-tool]").forEach(btn => {
     btn.addEventListener("click", () => {
       const clickedTool = btn.dataset.tool;
-      // 若正在搬家中且再次點擊「❌ 取消搬家」，直接取消目前選取並維持在搬家工具
       if (clickedTool === "move" && state.movingObj) {
         state.movingObj = null;
         updateMoveUI();
@@ -3500,7 +3536,6 @@
             showPA("👆 請點選有家具或 NPC 的格子來抓起物件。");
           }
         } else {
-          // 防誤觸：點到原本抓起的同一格，不直接原地放下
           const hitSame = getObjectAt(gx, gy);
           if (hitSame && hitSame.uid === state.movingObj.uid) {
             showPA("✋ 已選取此物件！請點選「其他目標格子」放下（或點上方 ❌ 取消搬家）。");
@@ -3682,7 +3717,6 @@
     if (state.mode !== "game") return;
     const isHell = (state.difficulty === "hell");
 
-    // 1. 地獄模式：退貨處理冷卻倒數與隨機瑕疵退貨事件
     if (state.game.refundLockTimer > 0) {
       state.game.refundLockTimer = Math.max(0, state.game.refundLockTimer - dt);
       updateHudStatus();
@@ -3703,7 +3737,6 @@
       }
     }
 
-    // 2. 地獄模式：巡店主管移動、清場光環與主管拷問
     if (isHell && state.game.manager) {
       const m = state.game.manager;
       if (state.game.managerTalkCooldown > 0) {
@@ -3731,7 +3764,6 @@
         }
       }
 
-      // 清場光環：主管經過正在逛的顧客身邊，顧客壓力大直接離開
       for (const g of state.game.guests) {
         if (g.state === "browse" || g.state === "hesitant" || g.state === "lowback_complain") {
           if (Math.hypot(g.x - m.x, g.y - m.y) < 3.2) {
@@ -3741,7 +3773,6 @@
         }
       }
 
-      // 主管正面撞見玩家（若當下沒有開啟任何彈窗，跳出靈魂拷問）
       if (
         state.game.managerTalkCooldown <= 0 &&
         !document.getElementById("modal-backdrop").classList.contains("show") &&
@@ -3760,7 +3791,6 @@
       }
     }
 
-    // 3. 顧客進店生成（地獄模式因主管巡店，進店間隔加倍＝人潮減半）
     const spawnInterval = isHell ? 9.5 : 4.8;
     const maxGuests = isHell ? 5 : 8;
     state.game.spawnTimer += dt;
@@ -3791,7 +3821,6 @@
       updateHudStatus();
     }
 
-    // 4. 更新每位顧客行為狀態機
     for (let i = state.game.guests.length - 1; i >= 0; i--) {
       const g = state.game.guests[i];
 
@@ -3814,7 +3843,6 @@
       if (g.state === "browse") {
         g.browseTime -= dt;
         if (g.browseTime <= 0) {
-          // 地獄模式條件 3：低背沙發難賣（85% 抱怨後放棄）
           if (isHell && g.targetProduct.isLowBack) {
             if (Math.random() < 0.85) {
               g.state = "lowback_complain";
@@ -3822,7 +3850,6 @@
               continue;
             }
           }
-          // 猶豫比價客會先進入考慮狀態等待專員介紹
           if (g.profile.type === "hesitant") {
             g.state = "hesitant";
             g.decisionTimer = 11;
@@ -3843,7 +3870,7 @@
           g.path = findPath2D(Math.floor(g.x), Math.floor(g.y), 19, 38);
         }
       } else if (g.state === "queue") {
-        if (state.game.refundLockTimer > 0) continue; // 退貨處理期間 POS 暫停結帳
+        if (state.game.refundLockTimer > 0) continue;
         g.queueTimer -= dt;
         if (g.queueTimer <= 0) {
           const amount = g.targetProduct.effectivePrice;
