@@ -256,6 +256,30 @@
       color: #fee2e2;
     }
 
+    /* 2D 搬家進行中浮動提示條 */
+    #move-status-banner {
+      position: absolute;
+      top: 46px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(185, 28, 28, 0.94);
+      border: 1.5px solid #fca5a5;
+      color: #fff;
+      padding: 6px 14px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 800;
+      max-width: 94%;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      pointer-events: none;
+      display: none;
+      z-index: 16;
+      box-shadow: 0 4px 14px rgba(220, 38, 38, 0.45);
+    }
+    #move-status-banner.show { display: block; }
+
     /* 3D 操控按鈕覆蓋層 */
     #controls-3d {
       position: absolute;
@@ -439,6 +463,11 @@
     .tool-btn.active {
       background: #0284c7;
       border-color: #38bdf8;
+      color: #fff;
+    }
+    .tool-btn.moving-active {
+      background: #dc2626;
+      border-color: #fca5a5;
       color: #fff;
     }
     .tool-btn.save {
@@ -885,6 +914,7 @@
     <canvas id="main-canvas"></canvas>
     <div id="crosshair"></div>
     <div id="pa-banner"></div>
+    <div id="move-status-banner"></div>
 
     <!-- 3D 虛擬搖桿與互動鍵 -->
     <div id="controls-3d">
@@ -921,7 +951,7 @@
     <div id="builder-panel">
       <div class="builder-tools-row">
         <button class="tool-btn active" data-tool="place">➕ 放置</button>
-        <button class="tool-btn" data-tool="move">✋ 搬家</button>
+        <button class="tool-btn" id="btn-tool-move" data-tool="move">✋ 搬家</button>
         <button class="tool-btn" id="btn-rotate-dir">🔄 方向: 0°正面</button>
         <button class="tool-btn" data-tool="erase">🧹 移除</button>
         <button class="tool-btn" id="btn-reset-default">🔄 重設預設</button>
@@ -1083,7 +1113,7 @@
 
   // =========================================================
   // 3. 四向貼圖與多幀圖片快取引擎 (0 / 90 / 180 / 270)
-  //    逆時針繞拍對應：0°正面 -> 90°右側 -> 180°背面 -> 270°左側
+  //    你的命名：0°正面("") / 繞右拍朝左("_90") / 背面("_180") / 繞左拍朝右("_270")
   // =========================================================
   const imageCache = new Map();
 
@@ -2163,7 +2193,7 @@
   }
 
   // =========================================================
-  // 7. 2D 平面地圖渲染
+  // 7. 2D 平面地圖渲染（所見即所得方向對調 + 搬家動態高亮框）
   // =========================================================
   function get2DTransform() {
     const W = canvas.width;
@@ -2175,7 +2205,7 @@
     return { tilePx, offsetX, offsetY };
   }
 
-  function render2D() {
+  function render2D(timeSec = 0) {
     const W = canvas.width;
     const H = canvas.height;
     ctx.fillStyle = "#11141a";
@@ -2223,17 +2253,34 @@
       const sw = b.spanX * tilePx;
       const sh = b.spanY * tilePx;
 
-      ctx.fillStyle = asset.Category === "NPC"
-        ? "rgba(245, 158, 11, 0.25)"
-        : (asset.Category === "Furniture" ? "rgba(34, 197, 94, 0.24)" : "rgba(56, 189, 248, 0.22)");
-      ctx.fillRect(sx + 1, sy + 1, sw - 2, sh - 2);
-      ctx.strokeStyle = (state.movingObj && state.movingObj.uid === obj.uid) ? "#ef4444" : "rgba(15, 23, 42, 0.45)";
-      ctx.lineWidth = 1.5;
-      ctx.strokeRect(sx + 1, sy + 1, sw - 2, sh - 2);
+      const isBeingMoved = Boolean(state.movingObj && state.movingObj.uid === obj.uid);
 
-      const suffixes = ["", "_90", "_180", "_270"];
+      ctx.fillStyle = isBeingMoved
+        ? "rgba(239, 68, 68, 0.36)"
+        : (asset.Category === "NPC"
+            ? "rgba(245, 158, 11, 0.25)"
+            : (asset.Category === "Furniture" ? "rgba(34, 197, 94, 0.24)" : "rgba(56, 189, 248, 0.22)"));
+      ctx.fillRect(sx + 1, sy + 1, sw - 2, sh - 2);
+
+      if (isBeingMoved) {
+        const pulse = 0.55 + 0.45 * Math.sin(timeSec * 8);
+        ctx.save();
+        ctx.strokeStyle = `rgba(239, 68, 68, ${pulse})`;
+        ctx.lineWidth = 3;
+        ctx.setLineDash([4, 3]);
+        ctx.strokeRect(sx, sy, sw, sh);
+        ctx.restore();
+      } else {
+        ctx.strokeStyle = "rgba(15, 23, 42, 0.45)";
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(sx + 1, sy + 1, sw - 2, sh - 2);
+      }
+
+      // 2D 與 3D 所見即所得對齊：dir=1(90°右側/朝右) 抓 "_270"，dir=3(270°左側/朝左) 抓 "_90"
+      const suffixes = ["", "_270", "_180", "_90"];
+      const displayDir = isBeingMoved ? state.placeDir : obj.dir;
       const baseFile = String(asset.File || "").split("|")[0].trim();
-      const spr = getSpriteImage(baseFile, suffixes[obj.dir] || "", true);
+      const spr = getSpriteImage(baseFile, suffixes[displayDir] || "", true);
       if (spr && spr.img) {
         ctx.save();
         if (spr.flipX) {
@@ -2255,7 +2302,7 @@
         const arrows = ["↓", "→", "↑", "←"];
         ctx.fillStyle = "#dc2626";
         ctx.font = "bold 11px sans-serif";
-        ctx.fillText(arrows[obj.dir] || "↓", sx + sw - 7, sy + 10);
+        ctx.fillText(arrows[displayDir] || "↓", sx + sw - 7, sy + 10);
       }
     });
 
@@ -2287,7 +2334,7 @@
     const kx = offsetX + state.player.x * tilePx;
     const ky = offsetY + state.player.y * tilePx;
     const kSize = Math.max(16, tilePx * 1.15);
-    const kSuffixes = ["", "_90", "_180", "_270"];
+    const kSuffixes = ["", "_270", "_180", "_90"];
     const kSpr = getSpriteImage("Kobe", kSuffixes[state.player.dir2d] || "", true);
     if (kSpr && kSpr.img) {
       ctx.save();
@@ -3036,9 +3083,11 @@
       if (state.adminUnlocked) {
         document.getElementById("builder-panel").classList.add("show");
       }
+      updateMoveUI();
     } else {
       state.view = "3d";
       state.movingObj = null;
+      updateMoveUI();
       btnToggleView.textContent = "🗺️ 2D地圖";
       btnToggleView.classList.remove("active-view");
       document.getElementById("controls-3d").style.display = "block";
@@ -3094,10 +3143,35 @@
   // =========================================================
   // 11. 2D 裝潢編輯器（密碼 0816 + 五段縮放 + 放置/搬家/旋轉/移除/重設 + 雲端保存）
   // =========================================================
+  const DIR_LABELS = ["0°正面", "90°右側", "180°背面", "270°左側"];
+
+  function updateMoveUI() {
+    const moveBtn = document.getElementById("btn-tool-move");
+    const banner = document.getElementById("move-status-banner");
+    if (!moveBtn || !banner) return;
+
+    if (state.view === "2d" && state.movingObj) {
+      const asset = state.assetsMap.get(state.movingObj.id);
+      const name = asset ? asset.Name : `#${state.movingObj.id}`;
+      moveBtn.textContent = "❌ 取消搬家";
+      moveBtn.classList.add("moving-active");
+      banner.textContent = `✋ 搬家中：【${name}】(${DIR_LABELS[state.placeDir]}) — 請點選新位置格子放下`;
+      banner.classList.add("show");
+    } else {
+      moveBtn.textContent = "✋ 搬家";
+      moveBtn.classList.remove("moving-active");
+      banner.classList.remove("show");
+    }
+  }
+
   document.getElementById("admin-unlock-btn").addEventListener("click", () => {
     if (state.adminUnlocked) {
       const panel = document.getElementById("builder-panel");
       panel.classList.toggle("show");
+      if (!panel.classList.contains("show")) {
+        state.movingObj = null;
+        updateMoveUI();
+      }
       return;
     }
     const pwd = prompt("請輸入管理員密碼以開啟 2D 裝潢編輯：");
@@ -3128,19 +3202,31 @@
 
   document.querySelectorAll(".tool-btn[data-tool]").forEach(btn => {
     btn.addEventListener("click", () => {
+      const clickedTool = btn.dataset.tool;
+      // 若正在搬家中且再次點擊「❌ 取消搬家」，直接取消目前選取並維持在搬家工具
+      if (clickedTool === "move" && state.movingObj) {
+        state.movingObj = null;
+        updateMoveUI();
+        showPA("↩️ 已取消搬家選取。");
+        return;
+      }
       document.querySelectorAll(".tool-btn[data-tool]").forEach(b => b.classList.remove("active"));
       btn.classList.add("active");
-      state.editorTool = btn.dataset.tool;
+      state.editorTool = clickedTool;
       state.movingObj = null;
+      updateMoveUI();
+      if (clickedTool === "move") {
+        showPA("✋ 搬家模式：請先點選地圖上要移動的商品或人員。");
+      }
     });
   });
 
-  const DIR_LABELS = ["0°正面", "90°右側", "180°背面", "270°左側"];
   document.getElementById("btn-rotate-dir").addEventListener("click", () => {
     state.placeDir = (state.placeDir + 1) % 4;
     document.getElementById("btn-rotate-dir").textContent = `🔄 方向: ${DIR_LABELS[state.placeDir]}`;
     if (state.movingObj) {
       state.movingObj.dir = state.placeDir;
+      updateMoveUI();
     }
   });
 
@@ -3148,6 +3234,7 @@
     if (!confirm("確定要重設為預設配置嗎？（重設後請按「☁️ 雲端保存」寫入試算表）")) return;
     buildDefaultHolaMap();
     state.movingObj = null;
+    updateMoveUI();
     showPA("🔄 已重設為預設配置！請按「☁️ 雲端保存」寫入試算表。");
   });
 
@@ -3185,6 +3272,8 @@
       el.addEventListener("click", () => {
         state.selectedAssetId = parseInt(el.dataset.id);
         state.editorTool = "place";
+        state.movingObj = null;
+        updateMoveUI();
         document.querySelectorAll(".tool-btn[data-tool]").forEach(b => b.classList.toggle("active", b.dataset.tool === "place"));
         renderPalette();
       });
@@ -3406,17 +3495,26 @@
             state.movingObj = hit;
             state.placeDir = hit.dir;
             document.getElementById("btn-rotate-dir").textContent = `🔄 方向: ${DIR_LABELS[state.placeDir]}`;
-            showPA("✋ 已抓起物件！請點選新的目標格線放下（可按旋轉調整方向）。");
+            updateMoveUI();
+          } else {
+            showPA("👆 請點選有家具或 NPC 的格子來抓起物件。");
           }
         } else {
+          // 防誤觸：點到原本抓起的同一格，不直接原地放下
+          const hitSame = getObjectAt(gx, gy);
+          if (hitSame && hitSame.uid === state.movingObj.uid) {
+            showPA("✋ 已選取此物件！請點選「其他目標格子」放下（或點上方 ❌ 取消搬家）。");
+            return;
+          }
           if (canPlaceAt(state.movingObj.id, gx, gy, state.placeDir, state.movingObj.uid)) {
             state.movingObj.x = gx;
             state.movingObj.y = gy;
             state.movingObj.dir = state.placeDir;
             state.movingObj = null;
-            showPA("✅ 已完成搬家定位！");
+            updateMoveUI();
+            showPA("✅ 已完成搬家定位！（記得按「☁️ 雲端保存」寫入試算表）");
           } else {
-            showPA("⚠️ 目標位置空間不足或與牆壁重疊！");
+            showPA("⚠️ 目標位置空間不足或與牆壁／其他家具重疊！");
           }
         }
       } else if (state.editorTool === "place") {
@@ -3813,7 +3911,7 @@
     if (state.view === "3d") {
       render3D(timeSec);
     } else {
-      render2D();
+      render2D(timeSec);
     }
 
     requestAnimationFrame(mainLoop);
