@@ -1171,6 +1171,19 @@
     return null;
   }
 
+  // 檢查某素材是否具備多面向貼圖（用來區分四向立體家具 vs 單張正面看板家具）
+  function hasMultiViewSprites(baseFile) {
+    if (!baseFile) return false;
+    const k90 = imageCache.get(`${baseFile}_90`);
+    const k180 = imageCache.get(`${baseFile}_180`);
+    const k270 = imageCache.get(`${baseFile}_270`);
+    return Boolean(
+      (k90 && k90.status === "loaded") ||
+      (k180 && k180.status === "loaded") ||
+      (k270 && k270.status === "loaded")
+    );
+  }
+
   function resolveSingleFileSprite(baseFile, relAngleRad) {
     if (!baseFile) return null;
     let suffix = "";
@@ -1196,6 +1209,8 @@
     const frameIdx = files.length > 1 ? Math.floor(timeSec * fps) % files.length : 0;
     const baseFile = files[frameIdx];
 
+    // faceDir: 0=朝南(+Y), 1=朝東(+X), 2=朝北(-Y), 3=朝西(-X)
+    // obj.dir: 0=0°朝南(+Y), 1=270°朝東(+X), 2=180°朝北(-Y), 3=90°朝西(-X)
     const rel = (faceDir - (asset._objDir || 0) + 4) % 4;
     const suffixes = ["", "_270", "_180", "_90"];
     return getSpriteImage(baseFile, suffixes[rel], true);
@@ -1487,7 +1502,6 @@
     registerAssets(DEFAULT_ASSETS);
     buildDefaultHolaMap();
 
-    // 獨立 E～G 欄流量計數器（與 2D 河樂宮 A～C 欄完全隔離）
     recordAndFetch3DHits();
 
     try {
@@ -1556,7 +1570,7 @@
   setInterval(rotateMarqueeItem, 20000);
 
   // =========================================================
-  // 6. 3D 射線投射 + 3D 立體貼面透視引擎（挑高展間＋大理石/淺灰地板）
+  // 6. 3D 射線投射 + 3D 立體貼面透視引擎（NPC Billboard + 固定朝向家具）
   // =========================================================
   const canvas = document.getElementById("main-canvas");
   const ctx = canvas.getContext("2d");
@@ -1774,9 +1788,8 @@
       const dist = Math.hypot(dx, dy);
       if (dist > 45) return;
 
-      const isSpriteCategory = (asset.Category === "NPC" || asset.Category === "Furniture");
-
-      if (isSpriteCategory) {
+      // 1) NPC 人物：維持永遠朝向鏡頭（Billboard）＋四向切換
+      if (asset.Category === "NPC") {
         if (dist < 0.15) return;
         const facingAngles = [Math.PI / 2, 0, -Math.PI / 2, Math.PI];
         const objFacing = facingAngles[obj.dir] ?? (Math.PI / 2);
@@ -1794,18 +1807,57 @@
           worldWidth: Math.max(asset.W, asset.H),
           scaleH: asset.ScaleH || 1
         });
-      } else {
-        const x0 = bounds.minX;
-        const x1 = bounds.maxX + 1;
-        const y0 = bounds.minY;
-        const y1 = bounds.maxY + 1;
-        const scaleH = asset.ScaleH || 0.38;
+        return;
+      }
 
+      // 2) Furniture 家具（沙發、單人椅、枕頭區）與 Store 陳列：
+      // 嚴格依照 2D 地圖設定的 obj.dir（0=朝南, 1=朝東, 2=朝北, 3=朝西）固定釘在地板上，絕不跟著視線滑動！
+      const x0 = bounds.minX;
+      const x1 = bounds.maxX + 1;
+      const y0 = bounds.minY;
+      const y1 = bounds.maxY + 1;
+      const scaleH = asset.ScaleH || (asset.Category === "Furniture" ? 0.88 : 0.38);
+
+      const baseFile = String(asset.File || "").split("|")[0].trim();
+      const isFurniture = (asset.Category === "Furniture");
+      const isSingleViewFurniture = isFurniture && !hasMultiViewSprites(baseFile);
+
+      if (isSingleViewFurniture) {
+        // 只有一張正面圖的角落陳列（如枕頭測試區）：依 2D 方向 obj.dir 固定朝向擺放（雙面可視）
+        const cx = bounds.centerX;
+        const cy = bounds.centerY;
+        const halfSpan = (obj.dir === 1 || obj.dir === 3) ? (bounds.spanY * 0.5) : (bounds.spanX * 0.5);
+        let ax, ay, bx, by;
+        if (obj.dir === 0) {        // 0° 朝南（+Y）
+          ax = cx - halfSpan; ay = cy; bx = cx + halfSpan; by = cy;
+        } else if (obj.dir === 1) { // 90°右側（2D 朝東 +X）
+          ax = cx; ay = cy + halfSpan; bx = cx; by = cy - halfSpan;
+        } else if (obj.dir === 2) { // 180° 朝北（-Y）
+          ax = cx + halfSpan; ay = cy; bx = cx - halfSpan; by = cy;
+        } else {                    // 270°左側（2D 朝西 -X）
+          ax = cx; ay = cy - halfSpan; bx = cx; by = cy + halfSpan;
+        }
+        const fDist = distPointToSegment(px, py, ax, ay, bx, by);
+        renderList.push({
+          type: "boxFace",
+          obj,
+          asset,
+          faceDir: obj.dir,
+          ax,
+          ay,
+          bx,
+          by,
+          shade: 1.0,
+          scaleH,
+          sortDist: fDist
+        });
+      } else {
+        // 具備四向圖的沙發、單人椅與 Store 櫃檯：依 obj.dir 組裝成固定朝向的四面立體物件
         const faces = [];
         if (py > y1) faces.push({ faceDir: 0, ax: x0, ay: y1, bx: x1, by: y1, shade: 1.0 });
-        if (px > x1) faces.push({ faceDir: 1, ax: x1, ay: y1, bx: x1, by: y0, shade: 0.90 });
+        if (px > x1) faces.push({ faceDir: 1, ax: x1, ay: y1, bx: x1, by: y0, shade: 0.94 });
         if (py < y0) faces.push({ faceDir: 2, ax: x1, ay: y0, bx: x0, by: y0, shade: 0.96 });
-        if (px < x0) faces.push({ faceDir: 3, ax: x0, ay: y0, bx: x0, by: y1, shade: 0.90 });
+        if (px < x0) faces.push({ faceDir: 3, ax: x0, ay: y0, bx: x0, by: y1, shade: 0.94 });
 
         faces.forEach(f => {
           const fDist = distPointToSegment(px, py, f.ax, f.ay, f.bx, f.by);
